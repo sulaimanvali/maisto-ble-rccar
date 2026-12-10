@@ -1,0 +1,6 @@
+{
+  "name": "Chiron 1:41 RC Studio",
+  "description": "Vibrant browser-based Web Bluetooth RC controller, stunt studio, and interactive track arena for the Maisto Tech Mini Metal Die-Cast Bugatti Chiron 1:41.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

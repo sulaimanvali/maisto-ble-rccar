@@ -31,10 +31,10 @@ import type {
 } from './types/rc';
 
 const STORAGE_KEYS = {
-  calibration: 'chiron_rc_calibration_v2',
+  calibration: 'chiron_rc_calibration_v3',
   customMacros: 'chiron_rc_custom_macros_v1',
-  profiles: 'chiron_rc_profiles_v2',
-  activeProfileId: 'chiron_rc_active_profile_v2',
+  profiles: 'chiron_rc_profiles_v3',
+  activeProfileId: 'chiron_rc_active_profile_v3',
   extraUuids: 'chiron_rc_extra_uuids_v1',
 };
 
@@ -43,7 +43,7 @@ const DEFAULT_CALIBRATION: CalibrationSettings = {
   invertSteering: false,
   invertThrottle: false,
   throttleCurve: 'linear',
-  txRateHz: 25,
+  txRateHz: 40,
   keepAlive: true,
   writeMode: 'auto',
 };
@@ -91,8 +91,12 @@ export default function App() {
     loadJson(STORAGE_KEYS.customMacros, [])
   );
 
-  const [filterByName, setFilterByName] = useState(false);
-  const [soundMuted, setSoundMuted] = useState(true);
+  const [filterByName, setFilterByName] = useState(true);
+  const [soundMuted, setSoundMuted] = useState(false);
+  const [soundVolume, setSoundVolume] = useState(0.78);
+  const [revving, setRevving] = useState(false);
+  const [engineRpm, setEngineRpm] = useState(920);
+  const [engineGear, setEngineGear] = useState(0);
   const [gyroEnabled, setGyroEnabled] = useState(false);
   const gyroSupported =
     typeof window !== 'undefined' && 'DeviceOrientationEvent' in window;
@@ -108,6 +112,8 @@ export default function App() {
     discoveredChars: [],
     packetsSent: 0,
     lastPacketHex: '',
+    lastRxHex: '',
+    rxPacketsReceived: 0,
     lastWriteMethod: null,
     txError: null,
     errorMessage: null,
@@ -257,11 +263,51 @@ export default function App() {
     }
   }, [customMacros]);
 
-  // Sync audio FX with control state
+  // Auto-unlock browser AudioContext on first user interaction so engine SFX roar immediately
   useEffect(() => {
-    rcAudio.updateEngine(Math.abs(control.throttle), control.boost);
+    const unlock = () => {
+      if (!rcAudio.isMuted()) {
+        rcAudio.unlockAndStart(true);
+      }
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Sync W16 sports car engine audio FX with live driving controls
+  useEffect(() => {
+    rcAudio.updateControls({
+      throttle: control.throttle,
+      steering: control.steering,
+      boost: control.boost,
+      brakeActive: control.brakeActive,
+      gearMode: control.gearMode,
+    });
     rcAudio.setHorn(control.horn);
-  }, [control.throttle, control.boost, control.horn]);
+  }, [
+    control.throttle,
+    control.steering,
+    control.boost,
+    control.brakeActive,
+    control.gearMode,
+    control.horn,
+  ]);
+
+  // Poll simulated engine RPM & gear readout at ~12Hz for the Cockpit display
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const snap = rcAudio.getTelemetry();
+      setEngineRpm(snap.rpm);
+      setEngineGear(snap.gear);
+    }, 85);
+    return () => window.clearInterval(id);
+  }, []);
 
   const stopProbe = useCallback(() => {
     if (probeTimerRef.current !== null) {
@@ -291,6 +337,8 @@ export default function App() {
       activeServiceUuid: null,
       activeCharacteristicUuid: null,
       discoveredChars: [],
+      lastRxHex: '',
+      rxPacketsReceived: 0,
       lastWriteMethod: null,
       txError: null,
       errorMessage: null,
@@ -320,7 +368,16 @@ export default function App() {
             activeServiceUuid: null,
             activeCharacteristicUuid: null,
             discoveredChars: [],
+            lastRxHex: '',
+            rxPacketsReceived: 0,
             lastWriteMethod: null,
+          }));
+        },
+        (rxHex) => {
+          setBleState((prev) => ({
+            ...prev,
+            lastRxHex: rxHex,
+            rxPacketsReceived: prev.rxPacketsReceived + 1,
           }));
         }
       );
@@ -329,7 +386,14 @@ export default function App() {
       const recommended = recommendProfileId(result.deviceName, result.discoveredChars);
       if (recommended) {
         setActiveProfileId(recommended);
+        const recProfile = profiles.find((p) => p.id === recommended);
+        if (recProfile) {
+          activeProfileRef.current = recProfile;
+        }
       }
+
+      bleStatusRef.current = 'connected';
+      activeCharRef.current = result.activeCharacteristicUuid;
 
       setBleState((prev) => ({
         ...prev,
@@ -345,6 +409,10 @@ export default function App() {
           ? null
           : `Connected (${result.serviceCount} GATT services visible), but no writable vendor control characteristic was found. Open Bluetooth Lab to add your car's custom Service UUID before pairing.`,
       }));
+
+      if (result.activeCharacteristicUuid) {
+        flushCurrentControlPacket(controlRef.current);
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Bluetooth pairing was cancelled or failed.';
@@ -354,7 +422,7 @@ export default function App() {
         errorMessage: msg.toLowerCase().includes('cancel') ? null : msg,
       }));
     }
-  }, [extraServiceUuids, filterByName]);
+  }, [extraServiceUuids, filterByName, flushCurrentControlPacket, profiles]);
 
   const handlePrimaryBleAction = useCallback(() => {
     if (bleState.status === 'connected') {
@@ -497,6 +565,12 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyR') {
+        setRevving(true);
+        rcAudio.setRevving(true);
+        return;
+      }
+
       if (
         [
           'KeyW',
@@ -520,6 +594,11 @@ export default function App() {
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'KeyR') {
+        setRevving(false);
+        rcAudio.setRevving(false);
+        return;
+      }
       if (pressedKeysRef.current.has(e.code)) {
         pressedKeysRef.current.delete(e.code);
         recomputeFromKeys();
@@ -527,6 +606,8 @@ export default function App() {
     };
 
     const onBlur = () => {
+      setRevving(false);
+      rcAudio.setRevving(false);
       if (pressedKeysRef.current.size > 0) {
         pressedKeysRef.current.clear();
         recomputeFromKeys();
@@ -728,8 +809,8 @@ export default function App() {
                   <span aria-hidden="true">·</span>
                   {bleState.activeCharacteristicUuid ? (
                     <span className="font-mono text-[11px] tabular-nums">
-                      Char {shortUuid(bleState.activeCharacteristicUuid)} · TX {bleState.packetsSent} pkts
-                      {bleState.lastPacketHex ? ` · ${bleState.lastPacketHex}` : ''}
+                      Char {shortUuid(bleState.activeCharacteristicUuid)} · TX {bleState.packetsSent}
+                      {bleState.lastRxHex ? ` · RX ${bleState.lastRxHex}` : ''}
                     </span>
                   ) : (
                     <span>
@@ -836,6 +917,34 @@ export default function App() {
                 setSoundMuted(next);
                 rcAudio.setMuted(next);
               }}
+              soundVolume={soundVolume}
+              onVolumeChange={(vol) => {
+                setSoundVolume(vol);
+                rcAudio.setVolume(vol);
+                if (vol > 0 && soundMuted) {
+                  setSoundMuted(false);
+                  rcAudio.setMuted(false);
+                }
+              }}
+              revving={revving}
+              onRevChange={(active) => {
+                if (active && soundMuted) {
+                  setSoundMuted(false);
+                  rcAudio.setMuted(false);
+                }
+                setRevving(active);
+                rcAudio.setRevving(active);
+              }}
+              onIgnitionStart={() => {
+                if (soundMuted) {
+                  setSoundMuted(false);
+                  rcAudio.setMuted(false);
+                } else {
+                  rcAudio.playEngineStart();
+                }
+              }}
+              engineRpm={engineRpm}
+              engineGear={engineGear}
               gyroEnabled={gyroEnabled}
               gyroSupported={gyroSupported}
               onToggleGyro={handleToggleGyro}

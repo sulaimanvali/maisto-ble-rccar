@@ -11,6 +11,8 @@ import {
   ChevronRight,
   ChevronUp,
   ChevronDown,
+  Flame,
+  Power,
 } from 'lucide-react';
 import type { ControlState, GearMode } from '../types/rc';
 
@@ -25,6 +27,13 @@ interface CockpitControlsProps {
   onGearChange: (gear: GearMode) => void;
   soundMuted: boolean;
   onToggleSound: () => void;
+  soundVolume: number;
+  onVolumeChange: (vol: number) => void;
+  revving: boolean;
+  onRevChange: (active: boolean) => void;
+  onIgnitionStart: () => void;
+  engineRpm: number;
+  engineGear: number;
   gyroEnabled: boolean;
   gyroSupported: boolean;
   onToggleGyro: () => void;
@@ -42,6 +51,13 @@ export function CockpitControls({
   onGearChange,
   soundMuted,
   onToggleSound,
+  soundVolume,
+  onVolumeChange,
+  revving,
+  onRevChange,
+  onIgnitionStart,
+  engineRpm,
+  engineGear,
   gyroEnabled,
   gyroSupported,
   onToggleGyro,
@@ -191,7 +207,13 @@ export function CockpitControls({
           <div>
             <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
               <span className="font-medium text-slate-200">Speed Limiter</span>
-              <span>Chiron W16 Power</span>
+              <span className="font-mono tabular-nums text-sky-400">
+                {soundMuted
+                  ? 'Engine Muted'
+                  : `${engineRpm.toLocaleString()} RPM · ${
+                      engineGear === 0 ? 'N' : engineGear < 0 ? 'R' : `G${engineGear}`
+                    }`}
+              </span>
             </div>
             <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-900 p-1">
               {gears.map((g) => {
@@ -217,18 +239,18 @@ export function CockpitControls({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={onToggleHeadlights}
-              className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 control.headlights
                   ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
                   : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              <Lightbulb className="h-4 w-4" />
-              {control.headlights ? 'Lights On' : 'Lights Off'}
+              <Lightbulb className="h-3.5 w-3.5 shrink-0" />
+              {control.headlights ? 'Lights' : 'Off'}
             </button>
 
             <button
@@ -237,14 +259,30 @@ export function CockpitControls({
               onPointerUp={() => onHornChange(false)}
               onPointerLeave={() => onHornChange(false)}
               onPointerCancel={() => onHornChange(false)}
-              className={`flex min-h-[48px] select-none touch-none items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[46px] select-none touch-none items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 control.horn
                   ? 'border-amber-400/70 bg-amber-500/25 text-amber-200'
                   : 'border-slate-700/80 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              <Megaphone className="h-4 w-4" />
+              <Megaphone className="h-3.5 w-3.5 shrink-0" />
               GT Horn
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={() => onRevChange(true)}
+              onPointerUp={() => onRevChange(false)}
+              onPointerLeave={() => onRevChange(false)}
+              onPointerCancel={() => onRevChange(false)}
+              className={`flex min-h-[46px] select-none touch-none items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                revving
+                  ? 'border-orange-400 bg-orange-500 text-slate-950'
+                  : 'border-slate-700/80 bg-slate-900 text-orange-300 hover:bg-slate-800'
+              }`}
+            >
+              <Flame className="h-3.5 w-3.5 shrink-0" />
+              Rev W16
             </button>
 
             <button
@@ -253,14 +291,14 @@ export function CockpitControls({
               onPointerUp={() => onBoostChange(false)}
               onPointerLeave={() => onBoostChange(false)}
               onPointerCancel={() => onBoostChange(false)}
-              className={`flex min-h-[48px] select-none touch-none items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[46px] select-none touch-none items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 control.boost
                   ? 'border-amber-400 bg-amber-500 text-slate-950'
                   : 'border-slate-700/80 bg-slate-900 text-amber-300 hover:bg-slate-800'
               }`}
             >
-              <Zap className="h-4 w-4" />
-              Hold Boost
+              <Zap className="h-3.5 w-3.5 shrink-0" />
+              Boost
             </button>
 
             <button
@@ -269,38 +307,68 @@ export function CockpitControls({
               onPointerUp={() => onBrakeChange(false)}
               onPointerLeave={() => onBrakeChange(false)}
               onPointerCancel={() => onBrakeChange(false)}
-              className={`flex min-h-[48px] select-none touch-none items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[46px] select-none touch-none items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                 control.brakeActive
                   ? 'border-rose-400 bg-rose-600 text-white'
                   : 'border-slate-700/80 bg-slate-900 text-rose-300 hover:bg-slate-800'
               }`}
             >
-              <OctagonAlert className="h-4 w-4" />
+              <OctagonAlert className="h-3.5 w-3.5 shrink-0" />
               E-Brake
+            </button>
+
+            <button
+              type="button"
+              onClick={onIgnitionStart}
+              className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 active:scale-[0.98] whitespace-nowrap"
+            >
+              <Power className="h-3.5 w-3.5 shrink-0" />
+              Ignition
             </button>
           </div>
 
-          <div className="flex items-center justify-between border-t border-slate-800/80 pt-3">
-            <span className="text-xs text-slate-400">
-              WASD / Arrows · Space Brake · L Lights · H Horn
-            </span>
-            <button
-              type="button"
-              onClick={onToggleSound}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-800 whitespace-nowrap shrink-0"
-            >
-              {soundMuted ? (
-                <>
-                  <VolumeX className="h-3.5 w-3.5 text-slate-400" />
-                  Audio Off
-                </>
-              ) : (
-                <>
-                  <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
-                  Audio On
-                </>
-              )}
-            </button>
+          <div className="space-y-2 border-t border-slate-800/80 pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={onToggleSound}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  soundMuted
+                    ? 'border-slate-700/80 bg-slate-900 text-slate-400 hover:bg-slate-800'
+                    : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                }`}
+              >
+                {soundMuted ? (
+                  <>
+                    <VolumeX className="h-3.5 w-3.5" />
+                    Sound Off
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5" />
+                    Engine SFX
+                  </>
+                )}
+              </button>
+
+              <input
+                type="range"
+                aria-label="Engine sound volume"
+                min={0}
+                max={100}
+                value={Math.round(soundVolume * 100)}
+                onChange={(e) => onVolumeChange(Number(e.target.value) / 100)}
+                className="rc-slider flex-1"
+              />
+
+              <span className="w-9 text-right font-mono text-[11px] text-slate-400 tabular-nums">
+                {soundMuted ? '0%' : `${Math.round(soundVolume * 100)}%`}
+              </span>
+            </div>
+
+            <div className="text-[11px] text-slate-500">
+              WASD / Arrows · R Rev · Space Brake · B Boost · H Horn · L Lights
+            </div>
           </div>
         </div>
 

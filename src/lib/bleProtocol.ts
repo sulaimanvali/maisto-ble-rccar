@@ -11,13 +11,17 @@ import type {
 // Minimal Web Bluetooth DOM type augmentations so TypeScript compiles without external @types packages
 export interface WebBluetoothCharacteristic {
   uuid: string;
+  value?: DataView;
   properties: {
     write: boolean;
     writeWithoutResponse: boolean;
     notify: boolean;
+    indicate?: boolean;
     read: boolean;
   };
   startNotifications?: () => Promise<WebBluetoothCharacteristic>;
+  addEventListener?: (type: string, listener: EventListener) => void;
+  removeEventListener?: (type: string, listener: EventListener) => void;
   writeValueWithoutResponse?: (value: BufferSource) => Promise<void>;
   writeValueWithResponse?: (value: BufferSource) => Promise<void>;
   writeValue: (value: BufferSource) => Promise<void>;
@@ -99,8 +103,19 @@ const QCAR_AES_KEY = new Uint8Array([
 
 export const DEFAULT_PROTOCOL_PROFILES: BleProtocolProfile[] = [
   {
+    id: 'maisto-ae03-13byte',
+    name: 'Maisto Bugatti 1:41 Native (13-Byte · AE03)',
+    description:
+      'Verified Maisto TECH protocol (Svc 0xAE30 / Char 0xAE03): 0x66 [Steer] 80 [Throttle] 80 [Flags] [XOR1] 99 [Aux] 00 00 [XOR2] A5.',
+    packetFormat: 'maisto-ae03-13byte',
+    headerByte: 0x66,
+    neutralThrottle: 0x80,
+    neutralSteering: 0x80,
+    customTemplate: '66 {S} 80 {T} 80 00 {X} 99 00 00 00 00 A5',
+  },
+  {
     id: 'ruixing-5byte',
-    name: 'Ruixing / Maisto TECH (5-Byte)',
+    name: 'Ruixing / Maisto Legacy (5-Byte)',
     description: 'Header 0x51 with directional flag, 0–100 scalar speed, steering offset, and XOR checksum.',
     packetFormat: 'ruixing-5byte',
     headerByte: 0x51,
@@ -248,6 +263,17 @@ export function recommendProfileId(
   discoveredChars: DiscoveredCharacteristic[]
 ): string | null {
   const upperName = deviceName.toUpperCase();
+  const hasAe03 = discoveredChars.some(
+    (c) => shortUuid(c.serviceUuid) === '0xAE30' && shortUuid(c.characteristicUuid) === '0xAE03'
+  );
+  if (
+    hasAe03 ||
+    upperName.includes('MAISTO') ||
+    upperName.includes('BUGATTI') ||
+    upperName.includes('CHIRON')
+  ) {
+    return 'maisto-ae03-13byte';
+  }
   const hasD44b = discoveredChars.some((c) =>
     c.characteristicUuid.toLowerCase().startsWith('d44bc439')
   );
@@ -256,9 +282,6 @@ export function recommendProfileId(
   }
   if (upperName.startsWith('SL-') || upperName.includes('SHELL')) {
     return 'sl-8byte';
-  }
-  if (upperName.includes('MAISTO') || upperName.includes('BUGATTI') || upperName.includes('CHIRON')) {
-    return 'ruixing-5byte';
   }
   return null;
 }
@@ -269,6 +292,37 @@ export function encodeControlPacket(
   profile: BleProtocolProfile
 ): Uint8Array {
   const { throttle, steering } = computeEffectiveControls(control, calibration);
+
+  if (profile.packetFormat === 'maisto-ae03-13byte') {
+    // Exact 13-byte frame captured from the official Maisto TECH app on Svc 0xAE30 / Char 0xAE03:
+    // [0x66, STEER(00..80..FF), 0x80, THROTTLE(00..80..FF), 0x80, FLAGS(0x40=lights), XOR1, 0x99, AUX(0x03=lights), 0x00, 0x00, XOR2, 0xA5]
+    const steerByte = Math.round(
+      Math.max(0, Math.min(255, 0x80 + steering * (steering >= 0 ? 127 : 128)))
+    );
+    const throttleByte = Math.round(
+      Math.max(0, Math.min(255, 0x80 + throttle * (throttle >= 0 ? 127 : 128)))
+    );
+    const flagByte = control.headlights ? 0x40 : 0x00;
+    const xor1 = (steerByte ^ 0x80 ^ throttleByte ^ 0x80 ^ flagByte) & 0xff;
+    const lightAux = control.headlights ? 0x03 : 0x00;
+    const xor2 = (lightAux ^ 0x00 ^ 0x00) & 0xff;
+
+    return new Uint8Array([
+      0x66,
+      steerByte,
+      0x80,
+      throttleByte,
+      0x80,
+      flagByte,
+      xor1,
+      0x99,
+      lightAux,
+      0x00,
+      0x00,
+      xor2,
+      0xa5,
+    ]);
+  }
 
   const auxByte =
     (control.headlights ? 0x01 : 0x00) |
@@ -421,16 +475,19 @@ export class MaistoBleClient {
   private device: WebBluetoothDevice | null = null;
   private server: WebBluetoothGattServer | null = null;
   private charMap = new Map<string, WebBluetoothCharacteristic>();
+  private subscribedChars: WebBluetoothCharacteristic[] = [];
   private activeChar: WebBluetoothCharacteristic | null = null;
   private writeInFlight = false;
   private pendingPacket: { bytes: Uint8Array; writeMode: WriteMode } | null = null;
   private fallbackToWithResponse = false;
   private disconnectCallback: (() => void) | null = null;
+  private rxCallback: ((hex: string, charUuid: string) => void) | null = null;
 
   public async connect(
     extraServiceUuids: string[] = [],
-    filterMaistoPrefix = false,
-    onDisconnect?: () => void
+    filterMaistoPrefix = true,
+    onDisconnect?: () => void,
+    onRxTelemetry?: (hex: string, charUuid: string) => void
   ): Promise<{
     deviceName: string;
     deviceId: string;
@@ -457,10 +514,10 @@ export class MaistoBleClient {
       ? {
           filters: [
             { namePrefix: 'Maisto' },
-            { namePrefix: 'Bugatti' },
-            { namePrefix: 'QCAR' },
-            { namePrefix: 'SL-' },
-            { namePrefix: 'RC' },
+            { namePrefix: 'MAISTO' },
+            { namePrefix: 'maisto' },
+            { namePrefix: 'M8265' },
+            { namePrefix: 'MT-' },
           ],
           optionalServices,
         }
@@ -477,6 +534,7 @@ export class MaistoBleClient {
     this.disconnect();
     this.device = device;
     this.disconnectCallback = onDisconnect ?? null;
+    this.rxCallback = onRxTelemetry ?? null;
 
     device.addEventListener('gattserverdisconnected', this.handleGattDisconnected);
 
@@ -509,16 +567,30 @@ export class MaistoBleClient {
           write: Boolean(ch.properties.write),
           writeWithoutResponse: Boolean(ch.properties.writeWithoutResponse),
           notify: Boolean(ch.properties.notify),
+          indicate: Boolean(ch.properties.indicate),
           read: Boolean(ch.properties.read),
         };
         discoveredChars.push(info);
 
-        // Some BLE RC microcontrollers require CCCD notification subscription before accepting drive writes
-        if (!isStandardSigService && info.notify && typeof ch.startNotifications === 'function') {
+        // Maisto Bugatti 1:41 requires subscribing to 0xAE05 (Indicate) in 0xAE30 for car status frames
+        if (
+          !isStandardSigService &&
+          (info.notify || info.indicate) &&
+          typeof ch.startNotifications === 'function'
+        ) {
           try {
+            if (typeof ch.addEventListener === 'function') {
+              ch.addEventListener('characteristicvaluechanged', this.handleCharacteristicValueChanged);
+            }
             await ch.startNotifications();
+            this.subscribedChars.push(ch);
           } catch {
-            // Ignore notify subscription errors on characteristics that disallow it
+            if (typeof ch.removeEventListener === 'function') {
+              ch.removeEventListener(
+                'characteristicvaluechanged',
+                this.handleCharacteristicValueChanged
+              );
+            }
           }
         }
       }
@@ -535,11 +607,12 @@ export class MaistoBleClient {
       const charLower = c.characteristicUuid.toLowerCase();
       const svcShort = shortUuid(c.serviceUuid);
       const charShort = shortUuid(c.characteristicUuid);
+      if (svcShort === '0xAE30' && charShort === '0xAE03') return 200;
       if (charLower.startsWith('d44bc439')) return 100;
       if (svcShort === '0xFFF0' && (charShort === '0xFFF1' || charShort === '0xFFF2')) return 95;
       if (svcShort === '0xFFE0' && charShort === '0xFFE1') return 90;
       if (svcShort === '0xAE00' && charShort === '0xAE01') return 88;
-      if (svcShort === '0xAE30' && charShort === '0xAE3B') return 86;
+      if (svcShort === '0xAE3A' && charShort === '0xAE3B') return 86;
       if (['0xFFF0', '0xFFE0', '0xFFE5', '0xAE00', '0xAE30', '0xFFB0'].includes(svcShort)) {
         return c.writeWithoutResponse ? 80 : 75;
       }
@@ -563,7 +636,16 @@ export class MaistoBleClient {
     };
   }
 
+  private handleCharacteristicValueChanged = (event: Event) => {
+    const target = event.target as WebBluetoothCharacteristic | null;
+    const view = target?.value;
+    if (!view || !this.rxCallback) return;
+    const bytes = new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+    this.rxCallback(formatHexBytes(bytes), target.uuid);
+  };
+
   private handleGattDisconnected = () => {
+    this.cleanupSubscriptions();
     this.activeChar = null;
     this.server = null;
     this.writeInFlight = false;
@@ -572,6 +654,15 @@ export class MaistoBleClient {
       this.disconnectCallback();
     }
   };
+
+  private cleanupSubscriptions() {
+    for (const ch of this.subscribedChars) {
+      if (typeof ch.removeEventListener === 'function') {
+        ch.removeEventListener('characteristicvaluechanged', this.handleCharacteristicValueChanged);
+      }
+    }
+    this.subscribedChars = [];
+  }
 
   public selectCharacteristic(serviceUuid: string, characteristicUuid: string): boolean {
     const ch = this.charMap.get(`${serviceUuid}::${characteristicUuid}`);
@@ -667,6 +758,7 @@ export class MaistoBleClient {
   }
 
   public disconnect(): void {
+    this.cleanupSubscriptions();
     if (this.device) {
       this.device.removeEventListener('gattserverdisconnected', this.handleGattDisconnected);
     }
@@ -684,5 +776,6 @@ export class MaistoBleClient {
     this.writeInFlight = false;
     this.pendingPacket = null;
     this.fallbackToWithResponse = false;
+    this.rxCallback = null;
   }
 }

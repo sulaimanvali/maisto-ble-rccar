@@ -69,7 +69,7 @@ export function BluetoothLab({
 }: BluetoothLabProps) {
   const [uuidInput, setUuidInput] = useState('');
   const [uuidError, setUuidError] = useState<string | null>(null);
-  const [rawHexInput, setRawHexInput] = useState('AA 80 80 01');
+  const [rawHexInput, setRawHexInput] = useState('66 80 80 80 80 40 40 99 03 00 00 03 A5');
   const [rawSendNotice, setRawSendNotice] = useState<string | null>(null);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
 
@@ -247,7 +247,7 @@ export function BluetoothLab({
 
             <div className="space-y-3 border-t border-slate-800/80 pt-4">
               <label className="flex cursor-pointer items-center justify-between gap-3 text-sm text-slate-300">
-                <span>Filter picker to Maisto / Bugatti / QCAR / SL- names</span>
+                <span>Only show Maisto RC cars in Bluetooth dialog</span>
                 <input
                   type="checkbox"
                   checked={filterByName}
@@ -319,9 +319,11 @@ export function BluetoothLab({
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-slate-400">Last Frame</div>
+              <div className="text-[11px] text-slate-400">
+                {bleState.lastRxHex ? 'Car RX Status' : 'Last TX Frame'}
+              </div>
               <div className="font-mono truncate px-2 text-xs font-semibold text-emerald-400 tabular-nums">
-                {bleState.lastPacketHex || '—'}
+                {bleState.lastRxHex || bleState.lastPacketHex || '—'}
               </div>
             </div>
           </div>
@@ -376,6 +378,7 @@ export function BluetoothLab({
                         ch.writeWithoutResponse ? 'WriteNoResp' : null,
                         ch.write ? 'Write' : null,
                         ch.notify ? 'Notify' : null,
+                        ch.indicate ? 'Indicate' : null,
                         ch.read ? 'Read' : null,
                       ]
                         .filter(Boolean)
@@ -454,7 +457,7 @@ export function BluetoothLab({
                 type="text"
                 value={rawHexInput}
                 onChange={(e) => setRawHexInput(e.target.value)}
-                placeholder="AA 80 80 01"
+                placeholder="66 80 80 80 80 40 40 99 03 00 00 03 A5"
                 className="min-w-0 flex-1 rounded-xl border border-slate-700/80 bg-slate-900 px-3 py-2 font-mono text-xs text-white focus:border-[#0077FF] focus:outline-none"
               />
               <button

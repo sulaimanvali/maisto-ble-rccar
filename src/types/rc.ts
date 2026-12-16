@@ -1,6 +1,7 @@
 export type GearMode = 'cruise' | 'sport' | 'track';
 
 export type PacketFormat =
+  | 'maisto-ae03-13byte'
   | 'maisto-4byte'
   | 'ruixing-5byte'
   | 'sl-8byte'
@@ -42,10 +43,10 @@ export interface BleProtocolProfile {
   name: string;
   description: string;
   packetFormat: PacketFormat;
-  headerByte: number; // e.g. 0xAA or 0x51
+  headerByte: number; // e.g. 0x66 or 0xAA
   neutralThrottle: number; // e.g. 0x80 or 0x00
   neutralSteering: number; // e.g. 0x80 or 0x00
-  customTemplate: string; // e.g. "AA {T} {S} {A}"
+  customTemplate: string; // e.g. "66 {S} 80 {T} 80 00 {X} 99 00 00 00 00 A5"
 }
 
 export interface DiscoveredCharacteristic {
@@ -54,6 +55,7 @@ export interface DiscoveredCharacteristic {
   write: boolean;
   writeWithoutResponse: boolean;
   notify: boolean;
+  indicate: boolean;
   read: boolean;
 }
 
@@ -78,6 +80,8 @@ export interface BleConnectionState {
   discoveredChars: DiscoveredCharacteristic[];
   packetsSent: number;
   lastPacketHex: string;
+  lastRxHex: string;
+  rxPacketsReceived: number;
   lastWriteMethod: 'writeWithoutResponse' | 'writeWithResponse' | null;
   txError: string | null;
   errorMessage: string | null;
